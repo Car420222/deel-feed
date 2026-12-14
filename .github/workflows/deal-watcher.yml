@@ -1,0 +1,74 @@
+name: Deal watcher
+
+# One poll of the deal feeds. GitHub may start a cron run several minutes late.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Evaluate only. Do not post to Discord or update seen IDs."
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+# Never overlap. A queued run waits; an older queued run is dropped.
+concurrency:
+  group: deal-watcher
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUNBUFFERED: "1"
+      DISCORD_DEALS_WEBHOOK: ${{ secrets.DISCORD_DEALS_WEBHOOK }}
+      DISCORD_WEBHOOK_TECH: ${{ secrets.DISCORD_WEBHOOK_TECH }}
+      DISCORD_WEBHOOK_SNEAKERS: ${{ secrets.DISCORD_WEBHOOK_SNEAKERS }}
+      DISCORD_WEBHOOK_FASHION: ${{ secrets.DISCORD_WEBHOOK_FASHION }}
+      DISCORD_WEBHOOK_COUPONS: ${{ secrets.DISCORD_WEBHOOK_COUPONS }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Poll feeds and record seen IDs
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            python watcher.py --dry-run
+          else
+            python watcher.py --once
+          fi
+
+      # Seen IDs are committed before Discord posts. A failed push skips
+      # delivery, so the next run can retry instead of double-posting.
+      - name: Commit seen deal IDs
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- seen.json
+          if git diff --cached --quiet; then
+            echo "seen.json unchanged"
+            exit 0
+          fi
+          git commit -m "Update seen deal IDs [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Post deals to Discord
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
+        run: python watcher.py --deliver
