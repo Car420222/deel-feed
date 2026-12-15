@@ -30,12 +30,14 @@ Add these under **Settings → Secrets and variables → Actions → New reposit
 | `DISCORD_WEBHOOK_TECH` | Tech / electronics hot deals |
 | `DISCORD_WEBHOOK_SNEAKERS` | Sneaker hot deals |
 | `DISCORD_WEBHOOK_FASHION` | Fashion hot deals |
+| `DISCORD_WEBHOOK_FOOD` | Free and discounted food. If this secret is empty, food posts go to `DISCORD_WEBHOOK_COUPONS`, then to `DISCORD_DEALS_WEBHOOK` |
 | `DISCORD_WEBHOOK_COUPONS` | Coupon-code deals |
 
 In Discord: open the channel → **Edit Channel** → **Integrations** → **Webhooks** → **New Webhook** → copy the URL into the matching secret.
 
 Routing:
 
+- **Food** (freebies, BOGO, $1 meals, delivery-app codes, grocery or snack deals at 40% off or more) → `DISCORD_WEBHOOK_FOOD`
 - **PRICE ERROR** → `DISCORD_DEALS_WEBHOOK`
 - **COUPON** → `DISCORD_WEBHOOK_COUPONS`
 - **HOT DEAL** → tech, sneakers, or fashion
@@ -49,9 +51,9 @@ A price error or a percentage-off hot deal keeps that tier when a code is also p
 Discord username **Price Error Bot**.
 
 - Tier label: **🚨 PRICE ERROR**, **🔥 HOT DEAL**, or **🎟️ COUPON**
-- Category emoji + title (💻 tech, 👟 sneakers, 👕 fashion)
+- Category emoji + title (💻 tech, 👟 sneakers, 👕 fashion, 🍔 food)
 - Store. Boosted stores are also the embed author and a bold line under the tier
-- ~~old~~ → **new**, and a large `% OFF`, when prices parse
+- ~~old~~ → **new**, and a large `% OFF`, when prices parse. Food cards say **FREE** when the item is free, and show an expiration when the post includes one.
 - Thumbnail, deal link, and (when we have one) a store link
 - Color by tier
 
@@ -64,7 +66,10 @@ Edit `config.json`. The next run picks the change up; there is no process to res
 - **PRICE ERROR:** at least 60% off, a price of $0.01 or less, or an error keyword (`price error`, `glitch`, penny pricing, and the rest of `tiers.price_error_keywords`)
 - **HOT DEAL:** at least 30% off, **or** at least 20% off at a boosted store, **or** an in-category item on the Slickdeals frontpage or popular feed even when a percent cannot be parsed (`hot_without_pct` on those sources)
 - **COUPON:** a promo code is present
-- Categories stay limited to tech / electronics, fashion, and sneakers
+- Categories are tech / electronics, fashion, sneakers, and food. Food is its own channel: a free latte or a DoorDash code is not dropped for failing the tech filter, and it does not use the tech/sneaker post budget.
+- Food qualifies when it is free (not just free shipping), BOGO, a chain dollar menu or meal/feast price, a delivery-app code, under $1, or at least 40% off. A generic 10% off grocery post does not qualify. Gift cards, cigars, and wine packs are skipped.
+- Food caps: `limits.max_food_posts_per_run` (2), `limits.food_first_run_seed_posts` (2), `limits.max_food_posts_per_day` (8). Those slots are separate from the 6-per-run and 24-per-day caps, so food cannot take a tech or sneaker slot.
+- Food feeds: DealNews Food & Drink, Hip2Save restaurants, Hip2Save groceries, and a Slickdeals restaurant search. The Krazy Coupon Lady site did not return an RSS feed, so it is not polled.
 - Boosted stores (lower bar, store shown prominently): Amazon, Walmart, Target, Best Buy, Nike, Newegg, B&H, Costco, Adidas, Foot Locker, Nordstrom Rack
 - Caps: `limits.max_posts_per_run` (6), `limits.first_run_seed_posts` (3), `limits.max_posts_per_day` (24)
 - Items older than `limits.max_item_age_hours` (36) are recorded and not posted

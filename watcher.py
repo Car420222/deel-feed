@@ -43,6 +43,7 @@ CHANNEL_ORDER = [
     "DISCORD_WEBHOOK_TECH",
     "DISCORD_WEBHOOK_SNEAKERS",
     "DISCORD_WEBHOOK_FASHION",
+    "DISCORD_WEBHOOK_FOOD",
     "DISCORD_WEBHOOK_COUPONS",
 ]
 CHANNEL_HINT = {
@@ -50,13 +51,14 @@ CHANNEL_HINT = {
     "DISCORD_WEBHOOK_TECH": "tech / electronics",
     "DISCORD_WEBHOOK_SNEAKERS": "sneakers",
     "DISCORD_WEBHOOK_FASHION": "fashion",
+    "DISCORD_WEBHOOK_FOOD": "food deals",
     "DISCORD_WEBHOOK_COUPONS": "coupon codes",
 }
 BLOCKING_STATUSES = {"posted", "capped", "seeded", "deduped"}
 TIER_RANK = {"price_error": 3, "hot_deal": 2, "coupon": 1}
 TIER_LABEL = {"price_error": "🚨 PRICE ERROR", "hot_deal": "🔥 HOT DEAL", "coupon": "🎟️ COUPON"}
-CAT_EMOJI = {"tech": "💻", "sneakers": "👟", "fashion": "👕"}
-CAT_LABEL = {"tech": "Tech & Electronics", "sneakers": "Sneakers", "fashion": "Fashion"}
+CAT_EMOJI = {"tech": "💻", "sneakers": "👟", "fashion": "👕", "food": "🍔"}
+CAT_LABEL = {"tech": "Tech & Electronics", "sneakers": "Sneakers", "fashion": "Fashion", "food": "Food"}
 
 STORE_NAMES = {
     "amazon.com": "Amazon", "amazon": "Amazon", "walmart.com": "Walmart", "walmart": "Walmart",
@@ -451,9 +453,109 @@ def kw_hit(words, blob):
     return None
 
 
+def looks_like_food_title(title):
+    """Restaurant, grocery, or delivery-app deals. Bare 'food' or 'free' is not enough."""
+    low = (title or "").lower()
+    if re.search(r"\b(coffee maker|air fryer|instant pot|pizza oven)\b", low):
+        return False
+    cats = CFG.get("categories") or {}
+    if kw_hit(cats.get("food_chains") or [], low):
+        return True
+    if kw_hit(cats.get("food_items") or [], low):
+        return True
+    return False
+
+
+def find_expiration(item):
+    """Short expiration phrase from the title or the start of the body, if any."""
+    title = item.get("title") or ""
+    blob = title + "\n" + (item.get("text") or "")[:600]
+    titled = re.search(
+        r"\b(today only|ends tonight|ends today|tonight only|\d{1,2}(?::\d{2})?\s*[ap]m\s*(?:-|–|to)\s*\d{1,2}(?::\d{2})?\s*[ap]m(?:\s+tonight)?|\d{1,2}\s*-\s*\d{1,2}\s*[ap]m(?:\s+tonight)?)\b",
+        title,
+        re.I,
+    )
+    if titled:
+        return re.sub(r"\s+", " ", titled.group(0)).strip()
+    if re.search(r"\b(today only|ends tonight|ends today)\b", blob, re.I):
+        return "Today only"
+    dated = re.search(
+        r"(?:expires?|valid (?:through|until|thru)|through|thru|until|ends)\s+"
+        r"([A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}/\d{1,2}(?:/\d{2,4})?)",
+        blob,
+        re.I,
+    )
+    if dated:
+        return re.sub(r"\s+", " ", dated.group(0)).strip()[:48]
+    named = re.search(
+        r"\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?)\b",
+        title,
+        re.I,
+    )
+    if named:
+        return named.group(1)
+    return None
+
+
+def food_skip_title(title):
+    low = (title or "").lower()
+    return bool(re.search(
+        r"\b(gift cards?|cigars?|wines?|vodka|whiskey|whisky|bourbon|tequila|play\s?set|cookbook|wrapping paper|beanies?|ornaments?)\b",
+        low,
+    ))
+
+
+def food_offer(item, ev):
+    """Why a food item is worth posting, or None when it is low-value noise."""
+    if ev.get("roundup") or food_skip_title(item.get("title")):
+        return None
+    title = item.get("title") or ""
+    low = title.lower()
+    pct = ev.get("pct_off")
+    coupon = ev.get("coupon")
+    new = ev.get("price_new")
+    cents = re.search(r"\b(\d{1,2})\s*¢", title)
+    if cents and new is None:
+        new = int(cents.group(1)) / 100.0
+        ev["price_new"] = new
+    free_word = bool(re.search(r"\bfree\b", low)) and not re.search(r"\bfree shipping\b", low)
+    chains = CFG.get("categories", {}).get("food_chains") or []
+    items = CFG.get("categories", {}).get("food_items") or []
+    chain = kw_hit(chains, low)
+    # Ignore a food word that is only part of the restaurant name ("burger" in Burger King).
+    stripped = low
+    for name in chains:
+        stripped = stripped.replace(name, " ")
+    food_noun = kw_hit(items, stripped)
+    if free_word and (food_noun or re.search(r"\beat free\b|\bfree (?:with|w/)\s+purchase\b", low)):
+        ev["price_is_free"] = True
+        return "free"
+    if re.search(r"\bbogo\b|buy one,? get one|buy 1,? get 1|\bb1g1\b", low):
+        return "bogo"
+    hot_min = int(CFG.get("tiers", {}).get("food_hot_min_pct", 40))
+    if ev.get("error_keyword") or (pct is not None and pct >= CFG["tiers"]["price_error_min_pct"]):
+        return "price error"
+    if pct is not None and pct >= hot_min:
+        return "discount"
+    delivery = bool(re.search(r"doordash|uber\s*eats|ubereats|grubhub|postmates", low))
+    if delivery and coupon:
+        return "delivery code"
+    if chain and re.search(r"\b(?:only|just)\s+\$\s?1(?:\.00)?\b", low):
+        return "dollar deal"
+    if new is not None and new < 1:
+        return "under a dollar"
+    if re.search(r"\b(meal|feast|combo)\b", low) and re.search(r"\$\s?\d", low) and (chain or food_noun):
+        return "meal deal"
+    if coupon and (delivery or chain):
+        return "coupon code"
+    return None
+
+
 def classify_category(item):
     cats = CFG["categories"]
     title = item["title"].lower()
+    if looks_like_food_title(title):
+        return "food"
     feedcats = " ".join(item.get("feed_categories") or []).lower()
     for scope in (title, feedcats):
         hit = kw_hit(cats["sneakers"], scope)
@@ -471,7 +573,7 @@ def classify_category(item):
         if kw_hit(cats["tech"], scope):
             return "tech"
     default = item.get("default_category")
-    if default in ("tech", "fashion", "sneakers"):
+    if default in ("tech", "fashion", "sneakers", "food"):
         return default
     return None
 
@@ -571,8 +673,20 @@ def evaluate(item):
         "coupon": coupon,
         "roundup": roundup,
     })
+    if category == "food":
+        offer = food_offer(item, result)
+        result["expires"] = find_expiration(item)
+        if offer == "price error":
+            result.update({"post": True, "tier": "price_error", "reason": offer, "food_reason": offer})
+        elif offer in ("delivery code", "coupon code"):
+            result.update({"post": True, "tier": "coupon", "reason": offer, "food_reason": offer})
+        elif offer:
+            result.update({"post": True, "tier": "hot_deal", "reason": offer, "food_reason": offer})
+        else:
+            result["reason"] = "roundup" if roundup else "below food bar"
+        return result
     if not category:
-        result["reason"] = "not tech/fashion/sneakers"
+        result["reason"] = "not tech/fashion/sneakers/food"
         return result
     penny = new is not None and new <= 0.01
     if err_kw or penny or (pct is not None and pct >= tiers["price_error_min_pct"]):
@@ -609,7 +723,9 @@ def build_payload(item, ev):
     if ev.get("boosted") and store:
         lines.append("**" + store.replace("*", "") + "**")
     new, old, pct = ev.get("price_new"), ev.get("price_old"), ev.get("pct_off")
-    if old and new is not None and old > new:
+    if ev.get("price_is_free") or ev.get("food_reason") == "free":
+        lines.append("**FREE**")
+    elif old and new is not None and old > new:
         lines.append("~~" + fmt_money(old) + "~~ → **" + fmt_money(new) + "**")
     elif new is not None:
         lines.append("**" + fmt_money(new) + "**")
@@ -618,6 +734,8 @@ def build_payload(item, ev):
     if ev.get("coupon"):
         code = str(ev["coupon"]).replace("`", "")
         lines.append("🎟️ Code: `" + code + "`")
+    if ev.get("expires"):
+        lines.append("⏳ " + str(ev["expires"]))
     if ev.get("error_keyword") and tier == "price_error":
         lines.append("_Flagged by keyword: " + str(ev["error_keyword"]) + "_")
     if item.get("published"):
@@ -675,18 +793,31 @@ def intended_env(ev):
     return CFG["routing"]["fallback_env"]
 
 
+_fallback_logged = set()
+
+
 def resolve_webhook(env_name):
-    """Return (env_name_used, url) or (None, None). Missing channel secrets fall back."""
-    url = os.environ.get(env_name, "").strip()
-    if url:
-        SECRETS.add(url)
-        return env_name, url
+    """Return (env_name_used, url) or (None, None).
+
+    Food tries DISCORD_WEBHOOK_FOOD, then DISCORD_WEBHOOK_COUPONS, then the
+    global fallback. Other channels fall straight back to the global fallback.
+    Webhook values are never logged.
+    """
+    chain = [env_name]
+    if env_name == "DISCORD_WEBHOOK_FOOD":
+        chain.append("DISCORD_WEBHOOK_COUPONS")
     fallback = CFG["routing"]["fallback_env"]
-    if env_name != fallback:
-        fb_url = os.environ.get(fallback, "").strip()
-        if fb_url:
-            SECRETS.add(fb_url)
-            return fallback, fb_url
+    if fallback not in chain:
+        chain.append(fallback)
+    for name in chain:
+        url = os.environ.get(name, "").strip()
+        if not url:
+            continue
+        SECRETS.add(url)
+        if name != env_name and (env_name, name) not in _fallback_logged:
+            _fallback_logged.add((env_name, name))
+            log.info("env %s unset; using %s", env_name, name)
+        return name, url
     return None, None
 
 
@@ -728,21 +859,58 @@ def discord_post(url, payload):
 
 
 def rank(ev, item):
+    food_rank = {
+        "price error": 4,
+        "free": 3,
+        "bogo": 3,
+        "delivery code": 2,
+        "dollar deal": 2,
+        "meal deal": 2,
+        "under a dollar": 2,
+        "discount": 1,
+        "coupon code": 1,
+    }.get(ev.get("food_reason"), 0)
     return (
         TIER_RANK[ev["tier"]],
+        food_rank,
         1 if ev.get("boosted") else 0,
         ev.get("pct_off") or 0,
         item.get("score") or 0,
     )
 
 
-def select_for_run(qualifying, *, first_run, posted_today):
-    limits = CFG["limits"]
-    cap = limits["first_run_seed_posts"] if first_run else limits["max_posts_per_run"]
-    room = int(limits["max_posts_per_day"]) - int(posted_today)
+def _cap_posts(pairs, *, first_run, posted_today, first_cap, run_cap, day_cap):
+    cap = first_cap if first_run else run_cap
+    room = int(day_cap) - int(posted_today)
     cap = max(0, min(int(cap), room))
-    ordered = sorted(qualifying, key=lambda pair: rank(pair[1], pair[0]), reverse=True)
+    ordered = sorted(pairs, key=lambda pair: rank(pair[1], pair[0]), reverse=True)
     return ordered[:cap], ordered[cap:]
+
+
+def select_for_run(qualifying, *, first_run, posted_today, food_first_run=None, food_posted_today=0):
+    """Non-food keeps the shared 6/24 caps. Food uses its own smaller caps."""
+    if food_first_run is None:
+        food_first_run = first_run
+    limits = CFG["limits"]
+    food = [pair for pair in qualifying if pair[1].get("category") == "food"]
+    other = [pair for pair in qualifying if pair[1].get("category") != "food"]
+    other_keep, other_drop = _cap_posts(
+        other,
+        first_run=first_run,
+        posted_today=posted_today,
+        first_cap=limits["first_run_seed_posts"],
+        run_cap=limits["max_posts_per_run"],
+        day_cap=limits["max_posts_per_day"],
+    )
+    food_keep, food_drop = _cap_posts(
+        food,
+        first_run=food_first_run,
+        posted_today=food_posted_today,
+        first_cap=limits.get("food_first_run_seed_posts", 2),
+        run_cap=limits.get("max_food_posts_per_run", 2),
+        day_cap=limits.get("max_food_posts_per_day", 8),
+    )
+    return other_keep + food_keep, other_drop + food_drop
 
 
 def item_key(item):
@@ -772,13 +940,18 @@ def should_skip_seen(prev, item):
     return True
 
 
-def count_posted_since(data, seconds):
+def count_posted_since(data, seconds, category=None, exclude_category=None):
     cutoff = time.time() - seconds
-    return sum(
-        1
-        for rec in data["seen"].values()
-        if rec.get("status") == "posted" and float(rec.get("ts") or 0) >= cutoff
-    )
+    total = 0
+    for rec in data["seen"].values():
+        if rec.get("status") != "posted" or float(rec.get("ts") or 0) < cutoff:
+            continue
+        if category is not None and rec.get("category") != category:
+            continue
+        if exclude_category is not None and rec.get("category") == exclude_category:
+            continue
+        total += 1
+    return total
 
 
 def blocking_title_keys(data):
@@ -894,13 +1067,14 @@ def webhook_names():
     return ordered
 
 
-def remember(data, item, status, now):
+def remember(data, item, status, now, category=None):
     data["seen"][item["key"]] = {
         "ts": now,
         "title_key": item.get("tkey") or "",
         "source": item.get("source") or "",
         "status": status,
         "hot": bool(item.get("hot_without_pct")),
+        "category": category or "",
     }
 
 
@@ -992,6 +1166,7 @@ def poll(dry_run=False):
     qualifying = []
     reason_counts = {}
     near_misses = []
+    category_by_key = {}
     for item in candidates:
         try:
             ev = evaluate(item)
@@ -1000,6 +1175,8 @@ def poll(dry_run=False):
             ev = {"post": False, "reason": "error", "category": None}
         if ev.get("post") and too_old(item):
             ev = dict(ev, post=False, reason="too old")
+        if item.get("key"):
+            category_by_key[item["key"]] = ev.get("category")
         reason = ev.get("reason") or ("post" if ev.get("post") else "skip")
         reason_counts[reason] = reason_counts.get(reason, 0) + 1
         if ev.get("post"):
@@ -1010,15 +1187,27 @@ def poll(dry_run=False):
     # First-run cap applies when a source we actually fetched has never been
     # seeded. A feed that is down forever does not pin every later run to the
     # seed cap; when it recovers, its backlog is seeded (at most 3 posts).
-    new_sources = [name for name in succeeded if name not in data.get("sources_seeded", {})]
-    first_run = bool(new_sources)
-    posted_today = count_posted_since(data, 86400)
-    to_post, overflow = select_for_run(qualifying, first_run=first_run, posted_today=posted_today)
+    source_by_name = {src["name"]: src for src in CFG["sources"]}
+    seeded = data.get("sources_seeded", {})
+    new_sources = [name for name in succeeded if name not in seeded]
+    new_food = [name for name in new_sources if source_by_name.get(name, {}).get("feed_group") == "food"]
+    new_other = [name for name in new_sources if name not in new_food]
+    first_run = bool(new_other)
+    food_first_run = bool(new_food)
+    posted_today = count_posted_since(data, 86400, exclude_category="food")
+    food_posted_today = count_posted_since(data, 86400, category="food")
+    to_post, overflow = select_for_run(
+        qualifying,
+        first_run=first_run,
+        posted_today=posted_today,
+        food_first_run=food_first_run,
+        food_posted_today=food_posted_today,
+    )
 
     log.info(
         "sources ok=%d failed=%d | fresh=%d qualifying=%d | first_run=%s posted_today=%d | this run selects %d",
         len(succeeded), len(failed), len(candidates), len(qualifying),
-        bool(succeeded) and first_run, posted_today, len(to_post),
+        first_run, posted_today, len(to_post),
     )
     if failed:
         log.warning("source failures (run continues): %s", ", ".join(failed))
@@ -1037,6 +1226,18 @@ def poll(dry_run=False):
         )
     if len(show) > 40:
         log.info("... and %d more qualifying", len(show) - 40)
+    food_hits = [(item, ev) for item, ev in qualifying if ev.get("category") == "food"]
+    log.info("food qualifying: %d (daily cap %s, per-run cap %s)", len(food_hits), CFG["limits"].get("max_food_posts_per_day", 8), CFG["limits"].get("max_food_posts_per_run", 2))
+    for item, ev in food_hits[:12]:
+        log.info(
+            "FOOD %s pct=%s free=%s code=%s exp=%s | %s",
+            ev.get("food_reason") or ev.get("reason"),
+            ev.get("pct_off"),
+            bool(ev.get("price_is_free")),
+            ev.get("coupon"),
+            ev.get("expires"),
+            item["title"][:140],
+        )
     if effective_dry:
         for item, ev in near_misses:
             log.info(
@@ -1072,19 +1273,20 @@ def poll(dry_run=False):
     now = time.time()
     post_keys = {item["key"] for item, _ev in to_post}
     overflow_keys = {item["key"] for item, _ev in overflow}
+    new_source_set = set(new_sources)
     for item in by_key.values():
         if item["key"] in post_keys:
             status = "posted"
         elif item["key"] in overflow_keys:
-            # Seed cap drops the rest of a backlog so the first run cannot flood.
-            status = "seeded" if first_run else "capped"
+            # Only a source's own first fetch is a seed. Other feeds keep the normal cap.
+            status = "seeded" if item.get("source") in new_source_set else "capped"
         elif any(item["key"] == dupe["key"] for dupe in title_dupes):
             status = "deduped"
         else:
             # Skipped (not posted, not a seed drop) can be reconsidered if the
             # same deal later appears on a frontpage/popular feed.
             status = "skipped"
-        remember(data, item, status, now)
+        remember(data, item, status, now, category=category_by_key.get(item["key"]))
     for name in succeeded:
         data["sources_seeded"][name] = True
     enabled = [src["name"] for src in CFG["sources"] if src.get("enabled") is not False]

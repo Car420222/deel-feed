@@ -89,7 +89,7 @@ class EvaluateTests(unittest.TestCase):
         item = make_item(title="Paper towels $5 was $12", store="Costco")
         ev = watcher.evaluate(item)
         self.assertFalse(ev["post"])
-        self.assertEqual(ev["reason"], "not tech/fashion/sneakers")
+        self.assertEqual(ev["reason"], "not tech/fashion/sneakers/food")
 
     def test_roundup_percent_is_not_a_price_error(self):
         item = make_item(title="Sneakers up to 70% off sitewide this weekend")
@@ -182,6 +182,45 @@ class EvaluateTests(unittest.TestCase):
         )
         self.assertEqual(watcher.evaluate(item)["reason"], "video game")
 
+    def test_free_food_posts_and_ten_percent_does_not(self):
+        free = make_item(title="Dunkin' Medium Signature Latte: Free w/ purchase 2-6pm tonight")
+        weak = make_item(title="Cheerios cereal 10% off at Target", store="Target")
+        gift = make_item(title="$50 Starbucks Gift Card Just $42.50")
+        bogo = make_item(title="BOGO sandwiches at Arby's today only")
+        free_ev = watcher.evaluate(free)
+        weak_ev = watcher.evaluate(weak)
+        self.assertTrue(free_ev["post"])
+        self.assertEqual(free_ev["category"], "food")
+        self.assertEqual(free_ev["food_reason"], "free")
+        self.assertTrue(free_ev["price_is_free"])
+        self.assertIn("2-6pm", free_ev["expires"].lower())
+        self.assertFalse(weak_ev["post"])
+        self.assertEqual(weak_ev["reason"], "below food bar")
+        self.assertFalse(watcher.evaluate(gift)["post"])
+        beanie = make_item(title="Burger King Giving Away 100,000 FREE Snoopy Holiday Beanies Today at 3pm ET")
+        self.assertFalse(watcher.evaluate(beanie)["post"])
+        bogo_ev = watcher.evaluate(bogo)
+        self.assertTrue(bogo_ev["post"])
+        self.assertEqual(bogo_ev["food_reason"], "bogo")
+        self.assertEqual(watcher.intended_env(free_ev), "DISCORD_WEBHOOK_FOOD")
+        self.assertEqual(
+            watcher.intended_env({"tier": "price_error", "category": "food"}),
+            "DISCORD_WEBHOOK_FOOD",
+        )
+
+    def test_food_card_shows_free_code_and_expiry(self):
+        item = make_item(title="DoorDash promo code EATS10 for a free sandwich, expires Dec 20")
+        ev = watcher.evaluate(item)
+        self.assertTrue(ev["post"])
+        self.assertEqual(ev["coupon"], "EATS10")
+        payload = watcher.build_payload(item, ev)
+        desc = payload["embeds"][0]["description"]
+        self.assertTrue(payload["embeds"][0]["title"].startswith("🍔 "))
+        self.assertIn("**FREE**", desc)
+        self.assertIn("`EATS10`", desc)
+        self.assertIn("Dec 20", desc)
+        self.assertNotIn("discord.com/api/webhooks", json.dumps(payload))
+
     def test_glitch_cookie_is_not_a_keyword_hit(self):
         item = make_item(title="Glitch cookie snack 12 pack $3 was $6")
         ev = watcher.evaluate(item)
@@ -193,6 +232,7 @@ class RoutingTests(unittest.TestCase):
         for name in watcher.CHANNEL_ORDER:
             os.environ.pop(name, None)
         watcher.SECRETS.clear()
+        watcher._fallback_logged.clear()
 
     def test_price_error_beats_category_channel(self):
         env = watcher.intended_env({"tier": "price_error", "category": "tech"})
@@ -228,6 +268,18 @@ class RoutingTests(unittest.TestCase):
         resolved, url = watcher.resolve_webhook("DISCORD_WEBHOOK_FASHION")
         self.assertIsNone(resolved)
         self.assertIsNone(url)
+
+    def test_food_secret_falls_back_to_coupons_then_deals(self):
+        os.environ["DISCORD_WEBHOOK_COUPONS"] = "https://discord.com/api/webhooks/123/couponsTOKEN"
+        resolved, url = watcher.resolve_webhook("DISCORD_WEBHOOK_FOOD")
+        self.assertEqual(resolved, "DISCORD_WEBHOOK_COUPONS")
+        self.assertNotIn("couponsTOKEN", watcher.scrub(url))
+        os.environ.pop("DISCORD_WEBHOOK_COUPONS", None)
+        watcher.SECRETS.clear()
+        os.environ["DISCORD_DEALS_WEBHOOK"] = "https://discord.com/api/webhooks/123/dealsTOKEN"
+        resolved, url = watcher.resolve_webhook("DISCORD_WEBHOOK_FOOD")
+        self.assertEqual(resolved, "DISCORD_DEALS_WEBHOOK")
+        self.assertNotIn("dealsTOKEN", watcher.scrub(url))
 
 
 class CardTests(unittest.TestCase):
@@ -287,6 +339,28 @@ class DedupeTests(unittest.TestCase):
         none, dropped = watcher.select_for_run(qualifying, first_run=False, posted_today=24)
         self.assertEqual(none, [])
         self.assertEqual(len(dropped), 11)
+
+    def test_food_cap_does_not_consume_other_slots(self):
+        other = [
+            ({"score": i, "title": "tech %s" % i}, {"tier": "hot_deal", "category": "tech", "pct_off": 40, "boosted": False})
+            for i in range(8)
+        ]
+        food = [
+            ({"score": i, "title": "food %s" % i}, {"tier": "hot_deal", "category": "food", "pct_off": 50, "boosted": False})
+            for i in range(6)
+        ]
+        kept, _dropped = watcher.select_for_run(
+            other + food, first_run=False, posted_today=0, food_first_run=False, food_posted_today=0,
+        )
+        cats = [ev["category"] for _item, ev in kept]
+        self.assertEqual(cats.count("tech"), 6)
+        self.assertEqual(cats.count("food"), 2)
+        kept, _dropped = watcher.select_for_run(
+            other + food, first_run=False, posted_today=0, food_first_run=False, food_posted_today=8,
+        )
+        cats = [ev["category"] for _item, ev in kept]
+        self.assertEqual(cats.count("tech"), 6)
+        self.assertEqual(cats.count("food"), 0)
 
     def test_frontpage_beats_newest_for_same_deal(self):
         newest = make_item(source="Slickdeals Newest", hot_without_pct=False, score=1)
