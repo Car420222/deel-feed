@@ -36,39 +36,33 @@ def make_item(**overrides):
 
 
 class EvaluateTests(unittest.TestCase):
-    def test_price_error_at_60_percent(self):
-        item = make_item(title="Anker USB-C charger $20 was $50")
+    def test_price_error_requires_80_percent(self):
+        item = make_item(title="Anker USB-C charger $10 was $80")
         ev = watcher.evaluate(item)
         self.assertTrue(ev["post"])
         self.assertEqual(ev["tier"], "price_error")
         self.assertEqual(ev["category"], "tech")
-        self.assertGreaterEqual(ev["pct_off"], 60)
+        self.assertGreaterEqual(ev["pct_off"], 80)
+        shallow = make_item(title="Anker USB-C charger $20 was $50")
+        self.assertFalse(watcher.evaluate(shallow)["post"])
 
-    def test_hot_deal_at_30_percent(self):
-        item = make_item(title="Anker USB-C charger $35 was $50")
-        ev = watcher.evaluate(item)
-        self.assertTrue(ev["post"])
-        self.assertEqual(ev["tier"], "hot_deal")
-        self.assertGreaterEqual(ev["pct_off"], 30)
-        self.assertLess(ev["pct_off"], 60)
+    def test_hot_deal_and_boosted_paths_do_not_post_under_80(self):
+        hot = make_item(title="Anker USB-C charger $35 was $50")
+        boosted = make_item(title="Kindle Paperwhite $20 was $100", store="Amazon")
+        self.assertFalse(watcher.evaluate(hot)["post"])
+        # $20 from $100 is 80%, so this one does post. A 22% Amazon deal does not.
+        self.assertTrue(watcher.evaluate(boosted)["post"])
+        mild = make_item(title="Kindle Paperwhite $78 was $100", store="Amazon")
+        self.assertFalse(watcher.evaluate(mild)["post"])
 
-    def test_boosted_store_uses_lower_threshold(self):
-        hit = make_item(title="Kindle Paperwhite $78 was $100", store="Amazon")
-        miss = make_item(title="Kindle Paperwhite $78 was $100", store="Woot")
-        too_small = make_item(title="Kindle Paperwhite $85 was $100", store="Amazon")
-        self.assertEqual(watcher.evaluate(hit)["tier"], "hot_deal")
-        self.assertFalse(watcher.evaluate(miss)["post"])
-        self.assertFalse(watcher.evaluate(too_small)["post"])
-
-    def test_frontpage_without_parsed_discount(self):
+    def test_frontpage_without_parsed_discount_does_not_post(self):
         item = make_item(
             title="Lenovo laptop sleeve",
             source="Slickdeals Frontpage",
             hot_without_pct=True,
         )
         ev = watcher.evaluate(item)
-        self.assertTrue(ev["post"])
-        self.assertEqual(ev["tier"], "hot_deal")
+        self.assertFalse(ev["post"])
         self.assertEqual(ev["category"], "tech")
 
     def test_newest_without_discount_does_not_post(self):
@@ -77,11 +71,10 @@ class EvaluateTests(unittest.TestCase):
         self.assertFalse(ev["post"])
         self.assertEqual(ev["reason"], "below thresholds")
 
-    def test_coupon_code_posts_when_present(self):
+    def test_coupon_without_80_percent_does_not_post(self):
         item = make_item(title="Nike socks promo code SAVE20 at checkout", store="Nike")
         ev = watcher.evaluate(item)
-        self.assertTrue(ev["post"])
-        self.assertEqual(ev["tier"], "coupon")
+        self.assertFalse(ev["post"])
         self.assertEqual(ev["coupon"], "SAVE20")
         self.assertEqual(ev["category"], "fashion")
 
@@ -102,6 +95,8 @@ class EvaluateTests(unittest.TestCase):
         ev = watcher.evaluate(item)
         self.assertTrue(ev["post"])
         self.assertEqual(ev["tier"], "price_error")
+        known_under = make_item(title="AirPods Pro glitch 65% off")
+        self.assertFalse(watcher.evaluate(known_under)["post"])
 
     def test_roundup_body_prices_are_not_a_price_error(self):
         item = make_item(
@@ -116,12 +111,12 @@ class EvaluateTests(unittest.TestCase):
     def test_single_product_deep_discount_is_price_error(self):
         item = make_item(
             title="Creative Pebble SE RGB speaker for $20",
-            text="These are $20 at Woot, down from $90.",
+            text="These are $15 at Woot, down from $100.",
         )
         ev = watcher.evaluate(item)
         self.assertTrue(ev["post"])
         self.assertEqual(ev["tier"], "price_error")
-        self.assertGreaterEqual(ev["pct_off"], 60)
+        self.assertGreaterEqual(ev["pct_off"], 80)
 
     def test_pack_count_is_not_a_pc(self):
         item = make_item(
@@ -148,9 +143,8 @@ class EvaluateTests(unittest.TestCase):
         console = make_item(title="Nintendo Switch OLED Console $200 was $350")
         self.assertEqual(watcher.evaluate(game)["reason"], "video game")
         ev = watcher.evaluate(console)
-        self.assertTrue(ev["post"])
+        self.assertFalse(ev["post"])
         self.assertEqual(ev["category"], "tech")
-        self.assertNotEqual(ev["tier"], "price_error")
 
     def test_quoted_code_on_one_product_is_a_coupon(self):
         item = make_item(
@@ -159,8 +153,7 @@ class EvaluateTests(unittest.TestCase):
             store="Adidas",
         )
         ev = watcher.evaluate(item)
-        self.assertTrue(ev["post"])
-        self.assertEqual(ev["tier"], "coupon")
+        self.assertFalse(ev["post"])
         self.assertEqual(ev["coupon"], "DN15")
         self.assertEqual(ev["category"], "fashion")
 
@@ -187,6 +180,7 @@ class EvaluateTests(unittest.TestCase):
         weak = make_item(title="Cheerios cereal 10% off at Target", store="Target")
         gift = make_item(title="$50 Starbucks Gift Card Just $42.50")
         bogo = make_item(title="BOGO sandwiches at Arby's today only")
+        deep = make_item(title="Cheerios cereal $2 was $20")
         free_ev = watcher.evaluate(free)
         weak_ev = watcher.evaluate(weak)
         self.assertTrue(free_ev["post"])
@@ -197,11 +191,15 @@ class EvaluateTests(unittest.TestCase):
         self.assertFalse(weak_ev["post"])
         self.assertEqual(weak_ev["reason"], "below food bar")
         self.assertFalse(watcher.evaluate(gift)["post"])
+        pickup = make_item(title="Walgreens: Various King Size Candy Bars 2 for $1.60 + Free Pickup")
+        self.assertFalse(watcher.evaluate(pickup)["post"])
         beanie = make_item(title="Burger King Giving Away 100,000 FREE Snoopy Holiday Beanies Today at 3pm ET")
         self.assertFalse(watcher.evaluate(beanie)["post"])
-        bogo_ev = watcher.evaluate(bogo)
-        self.assertTrue(bogo_ev["post"])
-        self.assertEqual(bogo_ev["food_reason"], "bogo")
+        self.assertFalse(watcher.evaluate(bogo)["post"])
+        deep_ev = watcher.evaluate(deep)
+        self.assertTrue(deep_ev["post"])
+        self.assertEqual(deep_ev["food_reason"], "discount")
+        self.assertGreaterEqual(deep_ev["pct_off"], 80)
         self.assertEqual(watcher.intended_env(free_ev), "DISCORD_WEBHOOK_FOOD")
         self.assertEqual(
             watcher.intended_env({"tier": "price_error", "category": "food"}),

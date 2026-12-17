@@ -11,16 +11,14 @@
       "type": "slickdeals",
       "url": "https://slickdeals.net/newsearch.php?mode=frontpage&searcharea=deals&searchin=first&rss=1",
       "interval_seconds": 60,
-      "curated": true,
-      "hot_without_pct": true
+      "curated": true
     },
     {
       "name": "Slickdeals Popular",
       "type": "slickdeals",
       "url": "https://slickdeals.net/newsearch.php?mode=popdeals&searcharea=deals&searchin=first&rss=1",
       "interval_seconds": 120,
-      "curated": true,
-      "hot_without_pct": true
+      "curated": true
     },
     {
       "name": "Slickdeals Newest",
@@ -124,9 +122,8 @@
       "feed_group": "food"
     }
   ],
+  "min_pct_off": 80,
   "tiers": {
-    "price_error_min_pct": 60,
-    "hot_deal_min_pct": 30,
     "price_error_keywords": [
       "price error",
       "pricing error",
@@ -141,15 +138,12 @@
       "\\bfor a penny\\b",
       "\\b\\d{2}% off\\b"
     ],
-    "price_error_keyword_min_pct_in_list": 80,
     "error_keyword_exclude": [
       "glitch cookie",
       "mystery glitch",
       "glitch energy",
       "ghost energy"
-    ],
-    "hot_deal_min_pct_boosted": 20,
-    "food_hot_min_pct": 40
+    ]
   },
   "boosted_stores": [
     "Amazon",

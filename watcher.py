@@ -500,54 +500,39 @@ def find_expiration(item):
 def food_skip_title(title):
     low = (title or "").lower()
     return bool(re.search(
-        r"\b(gift cards?|cigars?|wines?|vodka|whiskey|whisky|bourbon|tequila|play\s?set|cookbook|wrapping paper|beanies?|ornaments?)\b",
+        r"\b(gift cards?|cigars?|wines?|vodka|whiskey|whisky|bourbon|tequila|play\s?set|cookbook|wrapping paper|beanies?|ornaments?|instant win|sweepstakes|enter to win)\b",
         low,
     ))
 
 
+def min_pct_off():
+    return int(CFG.get("min_pct_off", 80))
+
+
 def food_offer(item, ev):
-    """Why a food item is worth posting, or None when it is low-value noise."""
+    """Food posts only when the item is free, or the discount is at least min_pct_off."""
     if ev.get("roundup") or food_skip_title(item.get("title")):
         return None
     title = item.get("title") or ""
     low = title.lower()
     pct = ev.get("pct_off")
-    coupon = ev.get("coupon")
     new = ev.get("price_new")
     cents = re.search(r"\b(\d{1,2})\s*¢", title)
     if cents and new is None:
-        new = int(cents.group(1)) / 100.0
-        ev["price_new"] = new
-    free_word = bool(re.search(r"\bfree\b", low)) and not re.search(r"\bfree shipping\b", low)
+        ev["price_new"] = int(cents.group(1)) / 100.0
     chains = CFG.get("categories", {}).get("food_chains") or []
     items = CFG.get("categories", {}).get("food_items") or []
-    chain = kw_hit(chains, low)
-    # Ignore a food word that is only part of the restaurant name ("burger" in Burger King).
     stripped = low
     for name in chains:
         stripped = stripped.replace(name, " ")
     food_noun = kw_hit(items, stripped)
+    free_text = re.sub(r"\bfree\s+(?:shipping|pickup|delivery|s&h|s&s)\b", " ", low)
+    free_word = bool(re.search(r"\bfree\b", free_text))
     if free_word and (food_noun or re.search(r"\beat free\b|\bfree (?:with|w/)\s+purchase\b", low)):
         ev["price_is_free"] = True
         return "free"
-    if re.search(r"\bbogo\b|buy one,? get one|buy 1,? get 1|\bb1g1\b", low):
-        return "bogo"
-    hot_min = int(CFG.get("tiers", {}).get("food_hot_min_pct", 40))
-    if ev.get("error_keyword") or (pct is not None and pct >= CFG["tiers"]["price_error_min_pct"]):
-        return "price error"
-    if pct is not None and pct >= hot_min:
+    if pct is not None and pct >= min_pct_off():
         return "discount"
-    delivery = bool(re.search(r"doordash|uber\s*eats|ubereats|grubhub|postmates", low))
-    if delivery and coupon:
-        return "delivery code"
-    if chain and re.search(r"\b(?:only|just)\s+\$\s?1(?:\.00)?\b", low):
-        return "dollar deal"
-    if new is not None and new < 1:
-        return "under a dollar"
-    if re.search(r"\b(meal|feast|combo)\b", low) and re.search(r"\$\s?\d", low) and (chain or food_noun):
-        return "meal deal"
-    if coupon and (delivery or chain):
-        return "coupon code"
     return None
 
 
@@ -587,7 +572,7 @@ def error_keyword(item):
     for keyword in tiers["price_error_keywords"]:
         if r"\d{2}%" in keyword:
             match = re.search(r"\b(\d{2})%\s*off", title_l)
-            if match and int(match.group(1)) >= tiers.get("price_error_keyword_min_pct_in_list", 80) and "up to" not in title_l:
+            if match and int(match.group(1)) >= min_pct_off() and "up to" not in title_l:
                 return match.group(0)
             continue
         if "glitch" in keyword:
@@ -639,7 +624,6 @@ def is_video_game(item):
 
 
 def evaluate(item):
-    tiers = CFG["tiers"]
     result = {"post": False, "reason": "", "boosted": is_boosted(item.get("store"))}
     title_l = item["title"].lower()
     for phrase in CFG.get("exclude_keywords", []):
@@ -673,38 +657,32 @@ def evaluate(item):
         "coupon": coupon,
         "roundup": roundup,
     })
+    if roundup:
+        result["reason"] = "roundup"
+        return result
     if category == "food":
         offer = food_offer(item, result)
         result["expires"] = find_expiration(item)
-        if offer == "price error":
+        if offer == "discount":
             result.update({"post": True, "tier": "price_error", "reason": offer, "food_reason": offer})
-        elif offer in ("delivery code", "coupon code"):
-            result.update({"post": True, "tier": "coupon", "reason": offer, "food_reason": offer})
         elif offer:
             result.update({"post": True, "tier": "hot_deal", "reason": offer, "food_reason": offer})
         else:
-            result["reason"] = "roundup" if roundup else "below food bar"
+            result["reason"] = "below food bar"
         return result
     if not category:
         result["reason"] = "not tech/fashion/sneakers/food"
         return result
+    # One threshold for every non-food post. A keyword or penny deal still
+    # qualifies when the percent cannot be parsed. A known percent under the
+    # cutoff never posts, even with a keyword or a coupon code.
     penny = new is not None and new <= 0.01
-    if err_kw or penny or (pct is not None and pct >= tiers["price_error_min_pct"]):
+    deep = pct is not None and pct >= min_pct_off()
+    keyword_without_pct = (err_kw or penny) and pct is None
+    if deep or keyword_without_pct:
         result.update({"post": True, "tier": "price_error", "reason": "price error"})
         return result
-    hot_min = tiers["hot_deal_min_pct_boosted"] if result["boosted"] else tiers["hot_deal_min_pct"]
-    if pct is not None and pct >= hot_min:
-        result.update({"post": True, "tier": "hot_deal", "reason": "discount"})
-        return result
-    if item.get("hot_without_pct") and not roundup:
-        result.update({"post": True, "tier": "hot_deal", "reason": "slickdeals frontpage/popular"})
-        return result
-    # Roundups ("up to 60% off") often repeat one sitewide code across many
-    # headlines. Single-product posts with a code still qualify.
-    if coupon and not roundup:
-        result.update({"post": True, "tier": "coupon", "reason": "coupon code"})
-        return result
-    result["reason"] = "roundup" if roundup else "below thresholds"
+    result["reason"] = "below thresholds"
     return result
 
 

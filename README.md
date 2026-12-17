@@ -37,14 +37,13 @@ In Discord: open the channel → **Edit Channel** → **Integrations** → **Web
 
 Routing:
 
-- **Food** (freebies, BOGO, $1 meals, delivery-app codes, grocery or snack deals at 40% off or more) → `DISCORD_WEBHOOK_FOOD`
-- **PRICE ERROR** → `DISCORD_DEALS_WEBHOOK`
-- **COUPON** → `DISCORD_WEBHOOK_COUPONS`
-- **HOT DEAL** → tech, sneakers, or fashion
+- **Food** (free, or at least `min_pct_off`) → `DISCORD_WEBHOOK_FOOD`
+- **PRICE ERROR** (at least `min_pct_off`, or an error keyword / penny price when no percent is known) → `DISCORD_DEALS_WEBHOOK`
+- **Otherwise by category** (tech, sneakers, fashion) only when the discount is at least `min_pct_off`
 - If that channel's secret is empty, the deal goes to `DISCORD_DEALS_WEBHOOK`
 - If `DISCORD_DEALS_WEBHOOK` is empty as well, the run is a dry run and exits 0
 
-A price error or a percentage-off hot deal keeps that tier when a code is also present. The code is still printed on the card. The coupons channel is for deals that qualify because a code was found and they did not already qualify as a price error or a hot deal.
+A code is still printed on the card when an 80%+ deal also has one. A code by itself does not qualify. `min_pct_off` in `config.json` is the single cutoff (currently 80).
 
 ## The card
 
@@ -63,22 +62,21 @@ HTTP 429 from Discord waits for `retry_after` and tries again.
 
 Edit `config.json`. The next run picks the change up; there is no process to restart.
 
-- **PRICE ERROR:** at least 60% off, a price of $0.01 or less, or an error keyword (`price error`, `glitch`, penny pricing, and the rest of `tiers.price_error_keywords`)
-- **HOT DEAL:** at least 30% off, **or** at least 20% off at a boosted store, **or** an in-category item on the Slickdeals frontpage or popular feed even when a percent cannot be parsed (`hot_without_pct` on those sources)
-- **COUPON:** a promo code is present
-- Categories are tech / electronics, fashion, sneakers, and food. Food is its own channel: a free latte or a DoorDash code is not dropped for failing the tech filter, and it does not use the tech/sneaker post budget.
-- Food qualifies when it is free (not just free shipping), BOGO, a chain dollar menu or meal/feast price, a delivery-app code, under $1, or at least 40% off. A generic 10% off grocery post does not qualify. Gift cards, cigars, and wine packs are skipped.
+- **Every non-food deal** must be at least `min_pct_off` (80). That includes price errors, anything that would have been a hot deal, and coupon-code posts. There is no 30% hot-deal path, no lower bar for boosted stores, and Slickdeals frontpage or popular items do not post when a percent cannot be parsed.
+- **Error keywords** (`price error`, `pricing error`, `glitch`, penny pricing, and the rest of `tiers.price_error_keywords`) still qualify when no percent can be parsed. If a percent is known and it is under 80, the deal does not post, keyword or not.
+- Categories are tech / electronics, fashion, sneakers, and food. Food does not use the tech/sneaker post budget.
+- Food qualifies only when it is free (not just free shipping) or at least 80% off. BOGO, dollar-menu, and under-$1 posts do not qualify unless they are also free or 80% off. Gift cards, cigars, and wine packs are skipped.
 - Food caps: `limits.max_food_posts_per_run` (2), `limits.food_first_run_seed_posts` (2), `limits.max_food_posts_per_day` (8). Those slots are separate from the 6-per-run and 24-per-day caps, so food cannot take a tech or sneaker slot.
 - Food feeds: DealNews Food & Drink, Hip2Save restaurants, Hip2Save groceries, and a Slickdeals restaurant search. The Krazy Coupon Lady site did not return an RSS feed, so it is not polled.
-- Boosted stores (lower bar, store shown prominently): Amazon, Walmart, Target, Best Buy, Nike, Newegg, B&H, Costco, Adidas, Foot Locker, Nordstrom Rack
+- Boosted stores are shown prominently on the card: Amazon, Walmart, Target, Best Buy, Nike, Newegg, B&H, Costco, Adidas, Foot Locker, Nordstrom Rack. They use the same 80% cutoff as every other store.
 - Caps: `limits.max_posts_per_run` (6), `limits.first_run_seed_posts` (3), `limits.max_posts_per_day` (24)
 - Items older than `limits.max_item_age_hours` (36) are recorded and not posted
-- Roundups (`up to`, sitewide, holiday sales, "deals at", gift guides) are not treated as one product's discount, even if the article body mentions two unrelated prices. A code in that post can still land in the coupons channel.
+- Roundups (`up to`, sitewide, holiday sales, "deals at", gift guides) never count, even when the headline says "up to 80% off" or the body mentions a code.
 - Pack counts such as "80-Pc" are not computers. Console game listings are skipped; consoles and controllers still qualify.
 
 `seen.json` remembers rejects as well as posts, so a threshold change applies to deals that arrive afterward. Removing `seen.json` starts another seed (at most 3 posts). Prefer that only if you mean to reset dedupe.
 
-To drop a feed, set `"enabled": false` on that source. To let another feed post in-category items without a parsed discount, set `"hot_without_pct": true`.
+To drop a feed, set `"enabled": false` on that source. To change how steep a deal must be, edit `min_pct_off`.
 
 ## Schedule and manual runs
 
