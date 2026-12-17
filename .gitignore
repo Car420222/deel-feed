@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.env
+watcher.log
+posted.jsonl
+status.json
+seen.sqlite3
+outbox.json
+*.tmp
+.venv/
